@@ -52,7 +52,7 @@ winget install --id Cloudflare.cloudflared
 ### 2. 複製與設定
 
 ```powershell
-git clone https://github.com/729-chazi/web-ai-local-mcp.git
+git clone https://github.com/Tortoisepig/web-ai-local-mcp.git
 cd web-ai-local-mcp
 Copy-Item .env.example .env
 ```
@@ -122,7 +122,7 @@ quick tunnel 每次重開都會換網址，且可能遇到 `429` 限流。若有
 
 ```bash
 brew install cloudflared
-git clone https://github.com/729-chazi/web-ai-local-mcp.git
+git clone https://github.com/Tortoisepig/web-ai-local-mcp.git
 cd web-ai-local-mcp
 cp .env.example .env
 # 編輯 .env 設定 LOCAL_MCP_WORKSPACE=/Users/you/Projects
