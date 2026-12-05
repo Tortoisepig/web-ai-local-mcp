@@ -89,7 +89,7 @@ echo ""
 # Validate PORT
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   echo "❌ 無效埠號：$PORT（請在 .env 中設定 1-65535 之間的整數）"
-  read -r -p "按回車鍵關閉此視窗..."
+  read -r -p "按 Enter 鍵關閉此視窗..."
   exit 1
 fi
 
@@ -99,7 +99,7 @@ if [ ! -d "$WORKSPACE_DIR" ]; then
   echo "   $WORKSPACE_DIR"
   echo ""
   echo "💡 可在 .env 中設定 LOCAL_MCP_WORKSPACE=/你的專案路徑"
-  read -r -p "按回車鍵關閉此視窗..."
+  read -r -p "按 Enter 鍵關閉此視窗..."
   exit 1
 fi
 echo "✅ 已偵測到工作目錄：$WORKSPACE_DIR"
@@ -109,12 +109,12 @@ if [ ! -x "$PYTHON_BIN" ]; then
   echo "📦 首次執行，正在建立 Python 虛擬環境並安裝依賴..."
   python3 -m venv "$SCRIPT_DIR/.venv" || {
     echo "❌ 建立虛擬環境失敗，請確認已安裝 Python 3.10+"
-    read -r -p "按回車鍵關閉此視窗..."
+    read -r -p "按 Enter 鍵關閉此視窗..."
     exit 1
   }
   "$SCRIPT_DIR/.venv/bin/pip" install -r "$SCRIPT_DIR/requirements.txt" || {
     echo "❌ 安裝依賴失敗，請檢查網路連線"
-    read -r -p "按回車鍵關閉此視窗..."
+    read -r -p "按 Enter 鍵關閉此視窗..."
     exit 1
   }
 fi
@@ -132,7 +132,7 @@ fi
 
 if [ -z "$CLOUDFLARED_BIN" ]; then
   echo "❌ 未找到 cloudflared，請先安裝：brew install cloudflared"
-  read -r -p "按回車鍵關閉此視窗..."
+  read -r -p "按 Enter 鍵關閉此視窗..."
   exit 1
 fi
 
@@ -146,7 +146,7 @@ if [ -n "$EXISTING_PIDS" ]; then
       kill_with_fallback "$pid"
     else
       echo "❌ 本地埠 $PORT 已被其他程式佔用（PID: $pid - $CMD_LINE）。"
-      read -r -p "按回車鍵關閉此視窗..."
+      read -r -p "按 Enter 鍵關閉此視窗..."
       exit 1
     fi
   done
@@ -156,7 +156,7 @@ fi
 SECRET="$(LOCAL_MCP_WORKSPACE="$WORKSPACE_DIR" "$PYTHON_BIN" "$SERVER_SCRIPT" --print-secret)"
 if [ -z "$SECRET" ]; then
   echo "❌ 生成或讀取 32 位隨機金鑰失敗。"
-  read -r -p "按回車鍵關閉此視窗..."
+  read -r -p "按 Enter 鍵關閉此視窗..."
   exit 1
 fi
 
@@ -188,44 +188,68 @@ done
 if [ "$SERVER_READY" -ne 1 ]; then
   echo "❌ 本地 MCP 服務啟動失敗，日誌如下："
   tail -n 20 "$MCP_LOG" 2>/dev/null || true
-  read -r -p "按回車鍵關閉此視窗..."
+  read -r -p "按 Enter 鍵關閉此視窗..."
   exit 1
 fi
 echo "✅ 本地 MCP 服務已就緒"
 
-# 7. 啟動 Cloudflare 臨時安全隧道（預設強制 HTTP/2 與 IPv4，避免代理環境下 QUIC 斷流報 530）
-echo "🌐 正在連線 Cloudflare 臨時安全隧道（HTTP/2 / IPv4 模式），請稍等幾秒..."
-: > "$CF_LOG"
-"$CLOUDFLARED_BIN" tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 --url "http://127.0.0.1:$PORT" > "$CF_LOG" 2>&1 &
-CF_PID=$!
-
+# 7. 啟動 Cloudflare 隧道（有 MCP_TUNNEL_TOKEN 走固定 named tunnel，否則用臨時 quick tunnel）
 TUNNEL_BASE=""
-for _ in $(seq 1 60); do
+if [ -n "${MCP_TUNNEL_TOKEN:-}" ]; then
+  if [ -z "${MCP_PUBLIC_URL:-}" ]; then
+    echo "❌ 已設定 MCP_TUNNEL_TOKEN，但缺少 MCP_PUBLIC_URL（例如 https://mcp.ahhueihuei.com）。"
+    read -r -p "按 Enter 鍵關閉此視窗..."
+    exit 1
+  fi
+  PUBLIC_BASE="${MCP_PUBLIC_URL%/}"
+  echo "🌐 正在啟動 Cloudflare named tunnel（固定網址：$PUBLIC_BASE）..."
+  : > "$CF_LOG"
+  "$CLOUDFLARED_BIN" tunnel --no-autoupdate run --token "$MCP_TUNNEL_TOKEN" > "$CF_LOG" 2>&1 &
+  CF_PID=$!
+  sleep 3
   if ! kill -0 "$CF_PID" 2>/dev/null; then
-    break
+    echo "❌ named tunnel 啟動失敗（cloudflared 已結束）。"
+    echo "💡 請確認：token 有效、已建立「路由 / 公開主機名稱」指向 http://127.0.0.1:$PORT，且網域 DNS 已生效。"
+    echo "日誌如下："
+    tail -n 20 "$CF_LOG" 2>/dev/null || true
+    read -r -p "按 Enter 鍵關閉此視窗..."
+    exit 1
   fi
-  TUNNEL_BASE="$(grep -oE 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' "$CF_LOG" | head -n 1 || true)"
-  if [ -n "$TUNNEL_BASE" ]; then
-    break
-  fi
-  sleep 0.5
-done
+  TUNNEL_BASE="$PUBLIC_BASE"
+  echo "✅ named tunnel 已啟動"
+else
+  echo "🌐 正在連線 Cloudflare 臨時安全隧道（HTTP/2 / IPv4 模式），請稍等幾秒..."
+  : > "$CF_LOG"
+  "$CLOUDFLARED_BIN" tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 --url "http://127.0.0.1:$PORT" > "$CF_LOG" 2>&1 &
+  CF_PID=$!
 
-if [ -z "$TUNNEL_BASE" ]; then
-  echo "❌ 未能取得 Cloudflare 隧道網址。"
-  if grep -qiE 'status 429|Tunnelstore request failed|rate limit|too many' "$CF_LOG" 2>/dev/null; then
-    echo "💡 Cloudflare 暫時限制了免費 quick tunnel 的建立（HTTP 429）。"
-    echo "   • 請稍候 10～30 分鐘再試（同一個對外 IP 的請求次數會被限流）。"
-    echo "   • 或改用 named tunnel（需 Cloudflare 帳號與網域，較穩定、不受此限流影響）。"
-  elif grep -qiE 'invalid UUID length|failed to parse quick Tunnel ID' "$CF_LOG" 2>/dev/null; then
-    echo "💡 quick tunnel 建立失敗，請先升級 cloudflared： brew upgrade cloudflared"
-  else
-    echo "💡 請檢查網路、代理或防火牆後重試。"
+  for _ in $(seq 1 60); do
+    if ! kill -0 "$CF_PID" 2>/dev/null; then
+      break
+    fi
+    TUNNEL_BASE="$(grep -oE 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' "$CF_LOG" | head -n 1 || true)"
+    if [ -n "$TUNNEL_BASE" ]; then
+      break
+    fi
+    sleep 0.5
+  done
+
+  if [ -z "$TUNNEL_BASE" ]; then
+    echo "❌ 未能取得 Cloudflare 隧道網址。"
+    if grep -qiE 'status 429|Tunnelstore request failed|rate limit|too many' "$CF_LOG" 2>/dev/null; then
+      echo "💡 Cloudflare 暫時限制了免費 quick tunnel 的建立（HTTP 429）。"
+      echo "   • 請稍候 10～30 分鐘再試（同一個對外 IP 的請求次數會被限流）。"
+      echo "   • 或改用 named tunnel：在 .env 設定 MCP_TUNNEL_TOKEN 與 MCP_PUBLIC_URL。"
+    elif grep -qiE 'invalid UUID length|failed to parse quick Tunnel ID' "$CF_LOG" 2>/dev/null; then
+      echo "💡 quick tunnel 建立失敗，請先升級 cloudflared： brew upgrade cloudflared"
+    else
+      echo "💡 請檢查網路、代理或防火牆後重試。"
+    fi
+    echo "日誌如下："
+    tail -n 20 "$CF_LOG" 2>/dev/null || true
+    read -r -p "按 Enter 鍵關閉此視窗..."
+    exit 1
   fi
-  echo "日誌如下："
-  tail -n 20 "$CF_LOG" 2>/dev/null || true
-  read -r -p "按回車鍵關閉此視窗..."
-  exit 1
 fi
 
 FULL_MCP_URL="${TUNNEL_BASE}/mcp/${SECRET}"
@@ -270,4 +294,4 @@ while true; do
   fi
   sleep 2
 done
-read -r -p "按回車鍵關閉此視窗..."
+read -r -p "按 Enter 鍵關閉此視窗..."

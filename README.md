@@ -85,6 +85,39 @@ MCP_REQUIRE_CHANGE_SUMMARY=0
 4. **強烈建議：把工具權限改成「始終允許」**：連上後，點進剛剛新增的自訂 MCP 應用詳情頁，在 **「應用操作」** 下將 **`寫入/刪除`** 以及列表中各項工具（`List files`、`Read file`、`Edit file`、`Run command` 等）的權限統一切換為 **「始終允許」**。
 5. 在瀏覽器新開標籤頁存取 **`http://127.0.0.1:8765/activity`**，即可即時監控多會話的檔案改動與紅綠 Diff。
 
+### 5.（選用，建議）改用固定網址：Cloudflare named tunnel
+
+quick tunnel 每次重開都會換網址，且可能遇到 `429` 限流。若有 Cloudflare 帳號與網域，建議改用 **named tunnel**：對外網址固定，Gemini 不用每次刪掉重加。
+
+> 只需在 Cloudflare 設定一次；之後啟動器用 token 自動連線，關窗即停。
+
+#### 5.1 在 Cloudflare 建立 tunnel
+
+1. Zero Trust → **Networks → Tunnels → Create a tunnel** → 選 **Cloudflared** → 名稱 `web-ai-local-mcp`。
+2. 右側 **Tunnel token** 區塊可取得 token。因為這裡要「隨用隨開」而非常駐服務，**不需要**執行頁面顯示的 `cloudflared.exe service install ...`。
+3. 切到 **路由（Routes）** 分頁 → **新增路由（Add route）→ 公開主機名稱（Public hostname）**：
+   - 子網域：`mcp`
+   - 網域：`ahhueihuei.com`
+   - 服務：`HTTP` → `127.0.0.1:8765`
+4. 存檔後會自動建立 `mcp.ahhueihuei.com` 對應的 DNS。
+
+#### 5.2 把 token 填進 `.env`
+
+- 若 token 曾外流，先按 **輪換 Token（Refresh token）** 產生新的。
+- 編輯本機 `.env`：
+  ```env
+  MCP_TUNNEL_TOKEN=<你的 token>
+  MCP_PUBLIC_URL=https://mcp.ahhueihuei.com
+  ```
+- `MCP_TUNNEL_TOKEN` 留空時仍會走 quick tunnel。
+
+#### 5.3 啟動
+
+- 直接雙擊 `start.bat`。啟動器偵測到 token 後會執行：
+  `cloudflared tunnel --no-autoupdate run --token <token>`
+  並把固定網址 `https://mcp.ahhueihuei.com/mcp/<32位金鑰>` 複製到剪貼簿。
+- 關閉視窗時 cloudflared 與本地服務會一起停止；網址不變，下次啟動在 Gemini 直接使用同一條連線即可。
+
 ## 快速開始（macOS）
 
 ```bash
@@ -133,7 +166,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
   ```
 - **`quick tunnel provisioning failed with status 429`**：Cloudflare 對免費 quick tunnel 有**每個對外 IP 的建立頻率限制**。請：
   - 稍候 **10～30 分鐘**再試（短時間內反覆重試會延長限流）；
-  - 若常遇到，建議改用 **named tunnel**（需 Cloudflare 帳號與網域），穩定性高且不受 quick tunnel 限流影響；
+  - 若常遇到，建議改用 **named tunnel**（見上方 [5. 固定網址 named tunnel](#5選用建議改用固定網址cloudflare-named-tunnel)），穩定性高且不受 quick tunnel 限流影響；
   - 也可換網路（例如手機熱點）測試是否為共用 IP 被限流。
 - 啟動器已預設加上 `--edge-ip-version 4`，避免在只有 IPv6 位址但無實際 IPv6 路由的環境下連線失敗。
 
