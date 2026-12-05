@@ -212,7 +212,7 @@ try {
 
     if ($tunnelToken) {
         if (-not $publicBase) {
-            Write-Err '❌ 已設定 MCP_TUNNEL_TOKEN，但缺少 MCP_PUBLIC_URL（例如 https://mcp.ahhueihuei.com）。'
+            Write-Err '❌ 已設定 MCP_TUNNEL_TOKEN，但缺少 MCP_PUBLIC_URL（例如 https://mcp.example.com）。'
             Invoke-Cleanup
             Pause-Exit 1
         }

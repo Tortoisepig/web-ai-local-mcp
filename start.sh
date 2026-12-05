@@ -197,7 +197,7 @@ echo "✅ 本地 MCP 服務已就緒"
 TUNNEL_BASE=""
 if [ -n "${MCP_TUNNEL_TOKEN:-}" ]; then
   if [ -z "${MCP_PUBLIC_URL:-}" ]; then
-    echo "❌ 已設定 MCP_TUNNEL_TOKEN，但缺少 MCP_PUBLIC_URL（例如 https://mcp.ahhueihuei.com）。"
+    echo "❌ 已設定 MCP_TUNNEL_TOKEN，但缺少 MCP_PUBLIC_URL（例如 https://mcp.example.com）。"
     read -r -p "按 Enter 鍵關閉此視窗..."
     exit 1
   fi

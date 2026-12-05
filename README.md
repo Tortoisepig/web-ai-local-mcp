@@ -97,9 +97,9 @@ quick tunnel 每次重開都會換網址，且可能遇到 `429` 限流。若有
 2. 右側 **Tunnel token** 區塊可取得 token。因為這裡要「隨用隨開」而非常駐服務，**不需要**執行頁面顯示的 `cloudflared.exe service install ...`。
 3. 切到 **路由（Routes）** 分頁 → **新增路由（Add route）→ 公開主機名稱（Public hostname）**：
    - 子網域：`mcp`
-   - 網域：`ahhueihuei.com`
+   - 網域：`example.com`
    - 服務：`HTTP` → `127.0.0.1:8765`
-4. 存檔後會自動建立 `mcp.ahhueihuei.com` 對應的 DNS。
+4. 存檔後會自動建立 `mcp.example.com` 對應的 DNS。
 
 #### 5.2 把 token 填進 `.env`
 
@@ -107,7 +107,7 @@ quick tunnel 每次重開都會換網址，且可能遇到 `429` 限流。若有
 - 編輯本機 `.env`：
   ```env
   MCP_TUNNEL_TOKEN=<你的 token>
-  MCP_PUBLIC_URL=https://mcp.ahhueihuei.com
+  MCP_PUBLIC_URL=https://mcp.example.com
   ```
 - `MCP_TUNNEL_TOKEN` 留空時仍會走 quick tunnel。
 
@@ -115,7 +115,7 @@ quick tunnel 每次重開都會換網址，且可能遇到 `429` 限流。若有
 
 - 直接雙擊 `start.bat`。啟動器偵測到 token 後會執行：
   `cloudflared tunnel --no-autoupdate run --token <token>`
-  並把固定網址 `https://mcp.ahhueihuei.com/mcp/<32位金鑰>` 複製到剪貼簿。
+  並把固定網址 `https://mcp.example.com/mcp/<32位金鑰>` 複製到剪貼簿。
 - 關閉視窗時 cloudflared 與本地服務會一起停止；網址不變，下次啟動在 Gemini 直接使用同一條連線即可。
 
 ## 快速開始（macOS）
@@ -169,6 +169,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
   - 若常遇到，建議改用 **named tunnel**（見上方 [5. 固定網址 named tunnel](#5選用建議改用固定網址cloudflare-named-tunnel)），穩定性高且不受 quick tunnel 限流影響；
   - 也可換網路（例如手機熱點）測試是否為共用 IP 被限流。
 - 啟動器已預設加上 `--edge-ip-version 4`，避免在只有 IPv6 位址但無實際 IPv6 路由的環境下連線失敗。
+
+### 7. 連接器已同步，但 Gemini 不呼叫工具？
+- 改用**一般 Gemini 對話**（自訂 Gem 未必支援連接器），必要時**開新對話**重新載入工具清單。
+- 在輸入框用 `@` 指定連接器，或直接下指令：`請呼叫 list_files 工具，path=...，不要用記憶回答`。
+- 開 `http://127.0.0.1:8765/activity` 確認是否真的觸發；若完全沒有事件，代表 Gemini 沒呼叫工具。
+- 完整排錯與設定筆記見 [`docs/windows-named-tunnel-notes.md`](./docs/windows-named-tunnel-notes.md)。
 
 ## 暴露的 MCP 工具一覽
 
