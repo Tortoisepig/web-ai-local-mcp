@@ -193,10 +193,10 @@ if [ "$SERVER_READY" -ne 1 ]; then
 fi
 echo "✅ 本地 MCP 服務已就緒"
 
-# 7. 啟動 Cloudflare 臨時安全隧道（預設強制 HTTP/2，避免代理環境下 QUIC 斷流報 530）
-echo "🌐 正在連線 Cloudflare 臨時安全隧道（HTTP/2 模式），請稍等幾秒..."
+# 7. 啟動 Cloudflare 臨時安全隧道（預設強制 HTTP/2 與 IPv4，避免代理環境下 QUIC 斷流報 530）
+echo "🌐 正在連線 Cloudflare 臨時安全隧道（HTTP/2 / IPv4 模式），請稍等幾秒..."
 : > "$CF_LOG"
-"$CLOUDFLARED_BIN" tunnel --no-autoupdate --protocol http2 --url "http://127.0.0.1:$PORT" > "$CF_LOG" 2>&1 &
+"$CLOUDFLARED_BIN" tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 --url "http://127.0.0.1:$PORT" > "$CF_LOG" 2>&1 &
 CF_PID=$!
 
 TUNNEL_BASE=""
@@ -212,7 +212,17 @@ for _ in $(seq 1 60); do
 done
 
 if [ -z "$TUNNEL_BASE" ]; then
-  echo "❌ 未能獲取到 Cloudflare 隧道網址，請檢查網路或代理後重試。日誌如下："
+  echo "❌ 未能取得 Cloudflare 隧道網址。"
+  if grep -qiE 'status 429|Tunnelstore request failed|rate limit|too many' "$CF_LOG" 2>/dev/null; then
+    echo "💡 Cloudflare 暫時限制了免費 quick tunnel 的建立（HTTP 429）。"
+    echo "   • 請稍候 10～30 分鐘再試（同一個對外 IP 的請求次數會被限流）。"
+    echo "   • 或改用 named tunnel（需 Cloudflare 帳號與網域，較穩定、不受此限流影響）。"
+  elif grep -qiE 'invalid UUID length|failed to parse quick Tunnel ID' "$CF_LOG" 2>/dev/null; then
+    echo "💡 quick tunnel 建立失敗，請先升級 cloudflared： brew upgrade cloudflared"
+  else
+    echo "💡 請檢查網路、代理或防火牆後重試。"
+  fi
+  echo "日誌如下："
   tail -n 20 "$CF_LOG" 2>/dev/null || true
   read -r -p "按回車鍵關閉此視窗..."
   exit 1

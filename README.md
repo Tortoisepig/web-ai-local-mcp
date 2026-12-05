@@ -112,7 +112,7 @@ chmod +x start.sh
 - 啟動器已預設強制 `--protocol http2`，可顯著減少代理環境下 QUIC 協定導致的 `530` 斷線；
 - Windows 請確認防火牆已放行 `python.exe` 與 `cloudflared.exe`。
 
-### 3. Windows 報「無法載入檔案 start.ps1，因為在此係統上禁止執行指令碼」？
+### 3. Windows 報「無法載入檔案 start.ps1，因為在此系統上禁止執行指令碼」？
 請使用 `start.bat`（已帶 `-ExecutionPolicy Bypass`），或在 PowerShell 執行：
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
@@ -122,9 +122,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
 - **Windows**：命令透過 **PowerShell** 執行，請使用 PowerShell 語法（`Get-ChildItem`、`Remove-Item`、`New-Item` 等），路徑如 `C:\Projects\MyApp`。
 - **macOS**：命令透過 `/bin/zsh` 執行，可使用 `xcodebuild`、`xcrun simctl` 等。
 
-### 5. 同時開多個網頁 AI 會話會互相沖突嗎？
+### 5. 同時開多個網頁 AI 會話會互相衝突嗎？
 - **不會互相擠掉線**：`server.py` 支援多會話並行，且 `run_command` 為非同步非阻塞執行；監控頁 `/activity` 會按專案自動歸類並支援篩選。
 - **使用建議**：可放心在不同會話裡並行處理**不同專案**，或一個唯讀分析、一個寫程式碼；但請避免兩個會話同時修改同一個程式碼檔案或同時跑同一個長編譯任務。
+
+### 6. 啟動時出現 Cloudflare `429` 或 `failed to parse quick Tunnel ID`？
+- **`invalid UUID length: 0` / `failed to parse quick Tunnel ID`**：多半是 cloudflared 版本過舊，請先升級：
+  ```powershell
+  winget upgrade --id Cloudflare.cloudflared
+  ```
+- **`quick tunnel provisioning failed with status 429`**：Cloudflare 對免費 quick tunnel 有**每個對外 IP 的建立頻率限制**。請：
+  - 稍候 **10～30 分鐘**再試（短時間內反覆重試會延長限流）；
+  - 若常遇到，建議改用 **named tunnel**（需 Cloudflare 帳號與網域），穩定性高且不受 quick tunnel 限流影響；
+  - 也可換網路（例如手機熱點）測試是否為共用 IP 被限流。
+- 啟動器已預設加上 `--edge-ip-version 4`，避免在只有 IPv6 位址但無實際 IPv6 路由的環境下連線失敗。
 
 ## 暴露的 MCP 工具一覽
 
