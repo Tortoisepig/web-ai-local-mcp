@@ -5,8 +5,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import atexit
+import base64
 import difflib
 import fnmatch
+import hashlib
+import json
 import os
 import re
 import secrets
@@ -583,13 +586,16 @@ def read_image(
     path: str,
     max_width: int = 1280,
     quality: int = 85,
+    as_base64: bool = False,
+    offset: int = 0,
+    chunk_size: int = 0,
 ) -> Image | str:
-    """Read a local image file (PNG, JPG, WebP, GIF, BMP) and return it as MCP image content for visual inspection."""
+    """Read a local image file (PNG, JPG, WebP, GIF, BMP). Returns MCP image content by default, or JSON with Base64 text when as_base64=True (workaround for clients that filter ImageContent)."""
     target = _resolve_path(path)
     record_activity(
         "read_image",
         str(target),
-        f"max_width={max_width}",
+        f"max_width={max_width}, as_base64={as_base64}",
         category="read",
         print_to_terminal=False,
     )
@@ -613,12 +619,46 @@ def read_image(
         return f"錯誤：圖片檔案過大（{_human_size(size)}），上限為 25 MB：{target}"
 
     max_width = max(0, min(max_width, 3840))
-    quality = max(30, min(quality, 95))
+    quality = max(20, min(quality, 95))
 
-    if IS_WINDOWS and suffix in {".png", ".jpg", ".jpeg", ".bmp"} and (size > 512 * 1024 or suffix == ".bmp"):
+    raw_bytes: bytes | None = None
+    img_format = "jpeg" if suffix in {".jpg", ".jpeg"} else suffix.lstrip(".")
+
+    if IS_WINDOWS and suffix in {".png", ".jpg", ".jpeg", ".bmp"} and (
+        as_base64 or size > 512 * 1024 or suffix == ".bmp"
+    ):
         resized = _resize_image_windows(target, max_width=max_width, quality=quality)
         if resized:
-            return Image(data=resized, format="jpeg")
+            raw_bytes = resized
+            img_format = "jpeg"
+
+    if as_base64:
+        if raw_bytes is None:
+            try:
+                raw_bytes = target.read_bytes()
+            except OSError as exc:
+                return f"錯誤：無法讀取圖片內容 {target}：{exc}"
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        start = max(0, offset)
+        end = start + chunk_size if chunk_size > 0 else len(b64)
+        chunk = b64[start:end]
+        return json.dumps(
+            {
+                "path": str(target),
+                "format": img_format,
+                "bytes": len(raw_bytes),
+                "sha256": hashlib.sha256(raw_bytes).hexdigest()[:16],
+                "base64_length": len(b64),
+                "offset": start,
+                "chunk_length": len(chunk),
+                "has_more": (start + len(chunk)) < len(b64),
+                "base64": chunk,
+            },
+            ensure_ascii=False,
+        )
+
+    if raw_bytes is not None:
+        return Image(data=raw_bytes, format=img_format)
 
     return Image(path=target)
 

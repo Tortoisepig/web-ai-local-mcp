@@ -35,6 +35,8 @@
 - **實測結果（2026-12-09）**：
   - 本機單元測試驗證 `read_image()` 回傳的 `Image` 物件完全正常（`image/png`、有效 base64 payload）。
   - 但透過 Gemini 網頁端自訂 MCP 連接器呼叫 `read_image` 時，Gemini 平台端目前會將外部 MCP 工具回傳的 `ImageContent` 二進位內容過濾，模型實際收到的工具結果為空物件 `{}`。
-- **適用範圍與建議**：
-  - `read_image` 在支援標準 MCP `ImageContent` 的客戶端（如 Claude Desktop、Cursor、支援多模態 MCP 的 IDE）可直接運作。
-  - 在 Gemini 網頁端需要讓 AI 檢視本機畫面（例如 AE 預覽截圖）時，目前仍需由使用者手動貼圖上傳；若搭配 After Effects `comp.saveFrameToPng()` 匯出，記得該 API 為非同步落盤（約需 0.5–2 秒），不可在呼叫當下立即讀取。
+- **實測解法：`as_base64=True` 純文字回傳 + 沙盒解碼（已驗證可行）**：
+  - `read_image` 支援 `as_base64=True`（以及選用 `offset` / `chunk_size` 分段參數），會先強制經由 `.NET System.Drawing` 縮圖與 JPEG 壓縮，再回傳含 `base64`、`bytes`、`sha256`、`base64_length`、`has_more` 的純文字 JSON。
+  - 實測在 AE 1080p 畫面以 `max_width=360, quality=40` 壓縮後僅約 `8 KB`（`10,724` 字元 Base64），可直接單次透過純文字工具回傳、在沙盒內以 Python 解碼並校驗 `sha256` 後視覺檢視，構圖、配色、對齊與標題文字皆清晰可辨。
+  - 若需要更高解析度檢視細節，可調高 `max_width=640, quality=45`（約 `19 KB`）或搭配 `offset` / `chunk_size` 分段傳輸。
+  - 若搭配 After Effects `comp.saveFrameToPng()` 匯出，記得該 API 為非同步落盤（約需 0.5–2 秒），不可在呼叫當下立即讀取。

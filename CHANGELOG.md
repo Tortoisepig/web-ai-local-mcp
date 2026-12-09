@@ -5,7 +5,7 @@ All notable changes to `web-ai-local-mcp` are documented in this file.
 ## [Unreleased]
 
 ### Added
-- **本機圖片讀取工具 (`read_image`)**：支援讀取 `.png` / `.jpg` / `.jpeg` / `.webp` / `.gif` / `.bmp` 並透過 MCP SDK 2.x `Image` 回傳標準 `ImageContent`；於 Windows 環境內建免相依 `.NET System.Drawing` 縮圖與 JPEG 壓縮（超過 `512 KB` 或 `.bmp` 自動縮放）。
+- **本機圖片讀取工具 (`read_image`)**：支援讀取 `.png` / `.jpg` / `.jpeg` / `.webp` / `.gif` / `.bmp` 並透過 MCP SDK 2.x `Image` 回傳標準 `ImageContent`；於 Windows 環境內建免相依 `.NET System.Drawing` 縮圖與 JPEG 壓縮，並提供 `as_base64=True`（含 `sha256` 與分段參數 `offset` / `chunk_size`）作為過濾 `ImageContent` 客戶端的純文字繞過方案。
 - **實作與排錯筆記 (`docs/read-image-and-ae-bridge-notes.md`)**：記錄 MCP 2.x `Image` 匯入變更、Windows 零相依縮圖、更新工具 schema 的重連流程，以及 Gemini 網頁端自訂 MCP 目前過濾 `ImageContent` 的實測結論。
 
 ## [v1.3.1] - 2026-12-05
