@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.requests import Request
@@ -518,6 +518,109 @@ def read_file(
             f"繼續讀取請傳 start_line={last_shown + 1}]"
         )
     return "\n".join(out_lines)
+
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+MAX_IMAGE_FILE_BYTES = 25 * 1024 * 1024
+
+
+def _resize_image_windows(src: Path, max_width: int, quality: int) -> bytes | None:
+    """Downscale/compress an image to JPEG on Windows via built-in .NET System.Drawing."""
+    tmp_out: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(suffix=".jpg")
+        os.close(fd)
+        tmp_out = Path(tmp_name)
+        ps_script = (
+            "Add-Type -AssemblyName System.Drawing; "
+            "$src = $env:MCP_IMG_SRC; $dst = $env:MCP_IMG_DST; "
+            f"$maxW = {int(max_width)}; $q = {int(quality)}; "
+            "$img = [System.Drawing.Image]::FromFile($src); "
+            "try { "
+            "  $w = $img.Width; $h = $img.Height; "
+            "  if ($maxW -gt 0 -and $w -gt $maxW) { "
+            "    $newW = $maxW; $newH = [int][Math]::Round($h * ($maxW / [double]$w)); "
+            "  } else { $newW = $w; $newH = $h; } "
+            "  $bmp = New-Object System.Drawing.Bitmap($newW, $newH); "
+            "  try { "
+            "    $g = [System.Drawing.Graphics]::FromImage($bmp); "
+            "    try { "
+            "      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; "
+            "      $g.DrawImage($img, 0, 0, $newW, $newH); "
+            "    } finally { $g.Dispose(); } "
+            "    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1; "
+            "    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1); "
+            "    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]$q); "
+            "    $bmp.Save($dst, $codec, $ep); "
+            "  } finally { $bmp.Dispose(); } "
+            "} finally { $img.Dispose(); }"
+        )
+        env = os.environ.copy()
+        env["MCP_IMG_SRC"] = str(src)
+        env["MCP_IMG_DST"] = str(tmp_out)
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            env=env,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 0:
+            return tmp_out.read_bytes()
+        return None
+    except Exception:
+        return None
+    finally:
+        if tmp_out and tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
+
+
+@mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+def read_image(
+    path: str,
+    max_width: int = 1280,
+    quality: int = 85,
+) -> Image | str:
+    """Read a local image file (PNG, JPG, WebP, GIF, BMP) and return it as MCP image content for visual inspection."""
+    target = _resolve_path(path)
+    record_activity(
+        "read_image",
+        str(target),
+        f"max_width={max_width}",
+        category="read",
+        print_to_terminal=False,
+    )
+    if not target.exists():
+        return f"錯誤：圖片不存在：{target}"
+    if not target.is_file():
+        return f"錯誤：路徑不是檔案：{target}"
+
+    suffix = target.suffix.lower()
+    if suffix not in IMAGE_EXTENSIONS:
+        return f"錯誤：不支援的圖片格式 {suffix}（支援：{', '.join(sorted(IMAGE_EXTENSIONS))}）"
+
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        return f"錯誤：無法讀取圖片資訊 {target}：{exc}"
+
+    if size == 0:
+        return f"錯誤：圖片檔案為空：{target}"
+    if size > MAX_IMAGE_FILE_BYTES:
+        return f"錯誤：圖片檔案過大（{_human_size(size)}），上限為 25 MB：{target}"
+
+    max_width = max(0, min(max_width, 3840))
+    quality = max(30, min(quality, 95))
+
+    if IS_WINDOWS and suffix in {".png", ".jpg", ".jpeg", ".bmp"} and (size > 512 * 1024 or suffix == ".bmp"):
+        resized = _resize_image_windows(target, max_width=max_width, quality=quality)
+        if resized:
+            return Image(data=resized, format="jpeg")
+
+    return Image(path=target)
 
 
 @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
