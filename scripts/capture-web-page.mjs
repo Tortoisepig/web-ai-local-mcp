@@ -3,7 +3,7 @@
  * Isolated headless Chrome CDP page screenshot + console/network error collector.
  *
  * Security & Resource Guarantees:
- * - Uses caller-managed ephemeral user-data-dir and output PNG path (never touches user or img-gen-cli profiles).
+ * - Uses caller-managed ephemeral user-data-dir and output PNG path (never touches user browser profiles).
  * - Adds --use-mock-keychain on macOS so Chrome never touches login Keychain.
  * - Enables CDP Fetch.enable to re-validate every request/redirect/subresource URL and resolved IP,
  *   blocking private/CGNAT/link-local/metadata IPs and blocking public-to-loopback SSRF transitions.
