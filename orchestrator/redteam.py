@@ -16,7 +16,8 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IG
 
 
 def is_redteam_enabled() -> bool:
-    raw = str(os.environ.get("MCP_REDTEAM_ENABLED", "1") or "1").strip().lower()
+    default_val = "0" if os.name == "nt" else "1"
+    raw = str(os.environ.get("MCP_REDTEAM_ENABLED", default_val) or default_val).strip().lower()
     return raw not in {"0", "false", "no", "off"}
 
 

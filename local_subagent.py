@@ -431,7 +431,10 @@ async def run_parallel_web_subagents(
             if proc.returncode is not None:
                 return
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
             except ProcessLookupError:
                 pass
             except OSError:
@@ -533,7 +536,7 @@ async def run_parallel_web_subagents(
                             *argv,
                             stdout=asyncio.subprocess.PIPE,
                             stderr=asyncio.subprocess.PIPE,
-                            start_new_session=True,
+                            start_new_session=(os.name == "posix"),
                             env=subproc_env,
                         )
                     except OSError as exc:

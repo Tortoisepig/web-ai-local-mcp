@@ -155,6 +155,8 @@ def capture_web_page_sync(
     full_page: bool = False,
 ) -> dict[str, Any]:
     """Run headless Chrome CDP capture script in an isolated process group and return parsed result."""
+    if os.name == "nt":
+        return {"ok": False, "error": "capture_web_page 無頭 Chrome 網頁截圖目前僅支援 macOS，Windows 版本已安全停用。"}
     ok_url, msg_or_url, allow_loopback = validate_capture_url(url)
     if not ok_url:
         return {"ok": False, "error": redact_secrets(msg_or_url)}
@@ -191,7 +193,7 @@ def capture_web_page_sync(
                 argv,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                start_new_session=True,
+                start_new_session=(os.name == "posix"),
             )
         except OSError as exc:
             return {"ok": False, "error": redact_secrets(f"启动网页截图进程失败：{exc}")}

@@ -34,7 +34,7 @@ def _atomic_write_text(target: Path, content: str, *, exclusive: bool = False) -
     target.parent.mkdir(parents=True, exist_ok=True)
     if exclusive:
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(content)
         return
     tmp_path = ""
@@ -42,6 +42,7 @@ def _atomic_write_text(target: Path, content: str, *, exclusive: bool = False) -
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
+            newline="",
             dir=str(target.parent),
             prefix=f".{target.name}.",
             suffix=".tmp",

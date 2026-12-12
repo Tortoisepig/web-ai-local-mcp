@@ -108,30 +108,36 @@ def _load_rules_cached(rules_file: Path) -> list[dict[str, str]]:
     try:
         parent_dir = str(rules_file.parent)
         file_name = rules_file.name
-        dir_fd = os.open(parent_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        dir_fd = -1
+        fd = -1
         try:
-            open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-            fd = os.open(file_name, open_flags, dir_fd=dir_fd)
-            try:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_RULES_FILE_BYTES:
+            if os.name == "nt":
+                if rules_file.parent.is_symlink() or rules_file.is_symlink():
                     return []
-                cache_key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
-                with _RULES_CACHE_LOCK:
-                    cached = _RULES_CACHE.get(key)
-                    if cached and cached[0] == cache_key:
-                        return cached[1]
-                f = os.fdopen(fd, "rb")
-                fd = -1  # ownership transferred before entering context manager
-                with f:
-                    raw = f.read(_MAX_RULES_FILE_BYTES + 1)
-                if len(raw) > _MAX_RULES_FILE_BYTES:
-                    return []
-            finally:
-                if fd >= 0:
-                    os.close(fd)
+                fd = os.open(str(rules_file), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+            else:
+                dir_fd = os.open(parent_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                fd = os.open(file_name, open_flags, dir_fd=dir_fd)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_RULES_FILE_BYTES:
+                return []
+            cache_key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+            with _RULES_CACHE_LOCK:
+                cached = _RULES_CACHE.get(key)
+                if cached and cached[0] == cache_key:
+                    return cached[1]
+            f = os.fdopen(fd, "rb")
+            fd = -1  # ownership transferred before entering context manager
+            with f:
+                raw = f.read(_MAX_RULES_FILE_BYTES + 1)
+            if len(raw) > _MAX_RULES_FILE_BYTES:
+                return []
         finally:
-            os.close(dir_fd)
+            if fd >= 0:
+                os.close(fd)
+            if dir_fd >= 0:
+                os.close(dir_fd)
     except OSError:
         return []
 

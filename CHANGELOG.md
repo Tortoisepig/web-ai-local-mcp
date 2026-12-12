@@ -2,6 +2,21 @@
 
 All notable changes to `web-ai-local-mcp` are documented in this file.
 
+## [v2.4.7-win] - 2026-12-12
+
+### Added (Windows Fork)
+- **Windows 完整移植（基於上游 `v2.4.7`）**：完整啟用 Auto-Orchestrator 自動監工護欄（`work_gate`、語法閘門、防鬼打牆、`git commit` 門檻）、Swarm 多工任務板、`worktree_manage`、批次讀寫與 `/activity` 免重啟熱切換 Workspace。
+- **`/activity` 動態台灣繁體化 (`activity_monitor.py`)**：不改動上游 `static/activity.html`，於快取載入時透過 `opencc-python-reimplemented`（`s2twp` + 台灣慣用語微調）動態轉繁（Windows 預設開啟，可由 `MCP_ACTIVITY_ZH_TW=0` 關閉；未安裝 `opencc` 時自動降級回傳原文），日後同步上游零衝突。
+- **保留 Fork 客製化功能**：
+  - `start.ps1` 支援 Named Cloudflare Tunnel（`MCP_TUNNEL_TOKEN` + `MCP_PUBLIC_URL`）、Quick Tunnel `--edge-ip-version 4`、自動清理同埠舊 `server.py` 與 `PYTHONUTF8=1`。
+  - `read_image` 合併上游 `question`/`LOCAL_MCP_VISION_CMD` 與 Windows 免相依 `.NET System.Drawing` 縮圖壓縮、`.bmp` 支援及 `as_base64` 純文字分段輸出。
+
+### Fixed (Windows Compatibility)
+- 修復 `interactive_handoff.py` 在 Windows 缺少 `fcntl` 與 `os.O_NOFOLLOW` 導致啟動崩潰問題（改用 `msvcrt.locking` 條件匯入）。
+- 修復 `activity_monitor.py`、`hooks_engine.py`、`server.py` 共 3 處 Windows 不支援的 `dir_fd` 開檔讀取。
+- 修復 `mcp_server/file_utils.py` 寫檔未指定 `newline=""` 導致 Windows 換行符轉換破壞 SHA-256 樂觀鎖的問題，並於 `server.py` `_apply_targeted_edit` 支援 LF `old_text` 編輯 CRLF 檔案且保留原始 CRLF。
+- 為 macOS 專屬無頭 Chrome 調度模組（`headless_resume.py`、`local_subagent.py`、`web_capture.py`）與 `orchestrator/redteam.py` 補上 Windows 安全降級。
+
 ## [v2.4.7] - 2026-12-12
 
 ### Fixed

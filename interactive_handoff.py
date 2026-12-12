@@ -9,10 +9,10 @@ tool call.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -20,6 +20,13 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
+
+if sys.platform == "win32":
+    import msvcrt
+    fcntl = None  # type: ignore[assignment]
+else:
+    import fcntl
+    msvcrt = None  # type: ignore[assignment]
 
 from safety import is_protected_write_path
 from secrets_guard import is_protected_secret_file, redact_secrets
@@ -29,6 +36,7 @@ HANDOFF_FILE = STATE_DIR / "session_handoff.json"
 HANDOFF_LOCK_FILE = STATE_DIR / ".session_handoff.lock"
 
 _HANDOFF_LOCK = threading.Lock()
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 @contextmanager
@@ -38,16 +46,29 @@ def _handoff_file_lock() -> Iterator[None]:
         if STATE_DIR.is_symlink():
             raise RuntimeError("安全拦截：状态目录不能为符号链接。")
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        os.chmod(STATE_DIR, 0o700)
+        if sys.platform != "win32":
+            os.chmod(STATE_DIR, 0o700)
         if HANDOFF_LOCK_FILE.is_symlink():
             raise RuntimeError("安全拦截：锁文件不能为符号链接。")
-        fd = os.open(HANDOFF_LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = os.open(HANDOFF_LOCK_FILE, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600)
+        locked = False
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                locked = True
+            elif msvcrt is not None:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                locked = True
             yield
         finally:
             try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                if locked:
+                    if fcntl is not None:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    elif msvcrt is not None:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
             finally:
                 os.close(fd)
 
@@ -68,16 +89,18 @@ def _write_handoff_store_unlocked(data: dict[str, Any]) -> None:
     if STATE_DIR.is_symlink() or HANDOFF_FILE.is_symlink():
         raise RuntimeError("安全拦截：交接状态目录或文件不能为符号链接。")
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    os.chmod(STATE_DIR, 0o700)
+    if sys.platform != "win32":
+        os.chmod(STATE_DIR, 0o700)
     tmp_path = HANDOFF_FILE.with_name(
         f".session_handoff.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     )
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, HANDOFF_FILE)
-        os.chmod(HANDOFF_FILE, 0o600)
+        if sys.platform != "win32":
+            os.chmod(HANDOFF_FILE, 0o600)
     except Exception:
         try:
             tmp_path.unlink(missing_ok=True)
@@ -265,7 +288,7 @@ def save_session_handoff(
                 and not md_target.is_symlink()
             ):
                 tmp_md = proj_dir / f".ACTIVE_SESSIONS.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-                fd = os.open(tmp_md, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                fd = os.open(tmp_md, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8") as f:
                         f.write(_format_handoff_markdown(entry))

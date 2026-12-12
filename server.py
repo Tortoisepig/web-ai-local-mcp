@@ -1538,28 +1538,34 @@ def _read_artifact_image_safe(raw_path: str) -> tuple[int, bytes, str]:
     if is_protected_secret_file(target) or not is_recorded_file_path(str(target)):
         return 403, b"", ""
     try:
-        dir_fd = os.open(str(target.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        dir_fd = -1
+        fd = -1
         try:
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-            fd = os.open(target.name, flags, dir_fd=dir_fd)
-            try:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_ARTIFACT_PREVIEW_BYTES:
-                    return 413 if st.st_size > _MAX_ARTIFACT_PREVIEW_BYTES else 404, b"", ""
-                f = os.fdopen(fd, "rb")
-                fd = -1
-                with f:
-                    data = f.read(_MAX_ARTIFACT_PREVIEW_BYTES + 1)
-                if len(data) > _MAX_ARTIFACT_PREVIEW_BYTES:
-                    return 413, b"", ""
-                if not _matches_image_magic(data, mime):
-                    return 415, b"", ""
-                return 200, data, mime
-            finally:
-                if fd >= 0:
-                    os.close(fd)
+            if os.name == "nt":
+                if target.parent.is_symlink() or target.is_symlink():
+                    return 403, b"", ""
+                fd = os.open(str(target), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+            else:
+                dir_fd = os.open(str(target.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                fd = os.open(target.name, flags, dir_fd=dir_fd)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_ARTIFACT_PREVIEW_BYTES:
+                return 413 if st.st_size > _MAX_ARTIFACT_PREVIEW_BYTES else 404, b"", ""
+            f = os.fdopen(fd, "rb")
+            fd = -1
+            with f:
+                data = f.read(_MAX_ARTIFACT_PREVIEW_BYTES + 1)
+            if len(data) > _MAX_ARTIFACT_PREVIEW_BYTES:
+                return 413, b"", ""
+            if not _matches_image_magic(data, mime):
+                return 415, b"", ""
+            return 200, data, mime
         finally:
-            os.close(dir_fd)
+            if fd >= 0:
+                os.close(fd)
+            if dir_fd >= 0:
+                os.close(dir_fd)
     except OSError:
         return 404, b"", ""
 
@@ -3275,14 +3281,72 @@ _IMAGE_MIME_BY_SUFFIX = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
     ".gif": "image/gif",
+    ".bmp": "image/bmp",
 }
 _IMAGE_SUFFIX_BY_MIME = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
     "image/gif": ".gif",
+    "image/bmp": ".bmp",
 }
 _MAX_IMAGE_BYTES = 2 * 1024 * 1024
+
+
+def _resize_image_windows(src: Path, max_dimension: int, quality: int) -> bytes | None:
+    """Downscale/compress an image to JPEG on Windows via built-in .NET System.Drawing."""
+    tmp_out: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix="web_ai_img_", suffix=".jpg")
+        os.close(fd)
+        tmp_out = Path(tmp_name)
+        ps_script = (
+            "Add-Type -AssemblyName System.Drawing; "
+            "$src = $env:MCP_IMG_SRC; $dst = $env:MCP_IMG_DST; "
+            f"$maxD = {int(max_dimension)}; $q = {int(quality)}; "
+            "$img = [System.Drawing.Image]::FromFile($src); "
+            "try { "
+            "  $w = $img.Width; $h = $img.Height; $long = [Math]::Max($w, $h); "
+            "  if ($maxD -gt 0 -and $long -gt $maxD) { "
+            "    $scale = $maxD / [double]$long; "
+            "    $newW = [Math]::Max(1, [int][Math]::Round($w * $scale)); "
+            "    $newH = [Math]::Max(1, [int][Math]::Round($h * $scale)); "
+            "  } else { $newW = $w; $newH = $h; } "
+            "  $bmp = New-Object System.Drawing.Bitmap($newW, $newH); "
+            "  try { "
+            "    $g = [System.Drawing.Graphics]::FromImage($bmp); "
+            "    try { "
+            "      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; "
+            "      $g.DrawImage($img, 0, 0, $newW, $newH); "
+            "    } finally { $g.Dispose(); } "
+            "    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1; "
+            "    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1); "
+            "    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]$q); "
+            "    $bmp.Save($dst, $codec, $ep); "
+            "  } finally { $bmp.Dispose(); } "
+            "} finally { $img.Dispose(); }"
+        )
+        env = os.environ.copy()
+        env["MCP_IMG_SRC"] = str(src)
+        env["MCP_IMG_DST"] = str(tmp_out)
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            env=env,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 0:
+            return tmp_out.read_bytes()
+        return None
+    except Exception:
+        return None
+    finally:
+        if tmp_out and tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
 _DEFAULT_VISION_QUESTION = (
     "请客观描述这张图片中的主要内容、界面布局、文字内容、元素对齐，"
     "以及是否存在重叠、遮挡、截断或对比度问题。"
@@ -3396,6 +3460,10 @@ def _read_image_sync(
     cname: str = "",
     action_name: str = "read_image",
     started_monotonic: float | None = None,
+    quality: int = 85,
+    as_base64: bool = False,
+    offset: int = 0,
+    chunk_size: int = 0,
 ) -> list[TextContent | ImageContent]:
     t0 = started_monotonic if started_monotonic is not None else time.monotonic()
     target = _resolve_path(path)
@@ -3412,11 +3480,12 @@ def _read_image_sync(
         return [
             TextContent(
                 type="text",
-                text=f"错误：不支持的图片格式 '{suffix}'（支持 .png/.jpg/.jpeg/.webp/.gif）。",
+                text=f"错误：不支持的图片格式 '{suffix}'（支持 .png/.jpg/.jpeg/.webp/.gif/.bmp）。",
             )
         ]
 
     max_dimension = max(256, min(max_dimension, 4096))
+    quality = max(20, min(int(quality or 85), 95))
     try:
         orig_size = target.stat().st_size
     except OSError as exc:
@@ -3494,6 +3563,23 @@ def _read_image_sync(
                             Path(tmp_out).unlink(missing_ok=True)
                         except OSError:
                             pass
+
+    # On Windows, downscale/compress via built-in .NET System.Drawing when needed
+    if not data and sys.platform == "win32" and suffix in {".png", ".jpg", ".jpeg", ".bmp"}:
+        need_win_resize = as_base64 or orig_size > 512 * 1024 or suffix == ".bmp" or orig_size > _MAX_IMAGE_BYTES
+        if need_win_resize:
+            win_qualities = [quality]
+            for fallback_q in (75, 60, 45):
+                if fallback_q < quality:
+                    win_qualities.append(fallback_q)
+            for q_try in win_qualities:
+                resized = _resize_image_windows(target, max_dimension=max_dimension, quality=q_try)
+                if resized and 0 < len(resized) <= _MAX_IMAGE_BYTES:
+                    data = resized
+                    out_mime = "image/jpeg"
+                    was_resized = True
+                    note = f"原图 {_human_size(orig_size)} -> Windows 压缩 {_human_size(len(data))}"
+                    break
 
     if not data:
         if orig_size > _MAX_IMAGE_BYTES:
@@ -3577,6 +3663,29 @@ def _read_image_sync(
         duration_ms=dur_ms,
     )
     encoded = base64.b64encode(data).decode("ascii")
+    if as_base64:
+        start = max(0, int(offset or 0))
+        csize = int(chunk_size or 0)
+        end = start + csize if csize > 0 else len(encoded)
+        chunk = encoded[start:end]
+        img_fmt = out_mime.split("/", 1)[-1] if "/" in out_mime else suffix.lstrip(".")
+        payload = json.dumps(
+            {
+                "path": str(target),
+                "format": img_fmt,
+                "mimeType": out_mime,
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest()[:16],
+                "base64_length": len(encoded),
+                "offset": start,
+                "chunk_length": len(chunk),
+                "has_more": (start + len(chunk)) < len(encoded),
+                "base64": chunk,
+            },
+            ensure_ascii=False,
+        )
+        return [TextContent(type="text", text=payload)]
+
     prefix = "已完成模拟器截图" if action_name == "capture_simulator" else "已读取图片"
     return [
         TextContent(type="text", text=f"{prefix}：{target}（{note}）{vision_block}"),
@@ -3589,13 +3698,30 @@ async def read_image(
     path: str,
     max_dimension: int = 2560,
     question: str = "",
+    quality: int = 85,
+    as_base64: bool = False,
+    offset: int = 0,
+    chunk_size: int = 0,
     ctx: Context | None = None,
 ) -> list[TextContent | ImageContent]:
-    """Read a local image (PNG/JPG/WebP/GIF) and return standard MCP ImageContent. When LOCAL_MCP_VISION_CMD is configured, also runs the local vision bridge with optional `question` and embeds the visual inspection report in TextContent so web clients that strip ImageContent (such as Gemini Web) can still inspect screenshots."""
+    """Read a local image (PNG/JPG/WebP/GIF/BMP) and return standard MCP ImageContent, or chunked Base64 JSON when as_base64=True (workaround for clients that filter ImageContent). When LOCAL_MCP_VISION_CMD is configured, also runs the local vision bridge with optional `question`."""
     sid, cname = _extract_session_info(ctx)
-    items = await asyncio.to_thread(_read_image_sync, path, max_dimension, question, sid, cname)
+    items = await asyncio.to_thread(
+        _read_image_sync,
+        path,
+        max_dimension,
+        question,
+        sid,
+        cname,
+        "read_image",
+        None,
+        quality,
+        as_base64,
+        offset,
+        chunk_size,
+    )
     extra = _collect_bg_job_notifications(sid)
-    if extra and items and isinstance(items[0], TextContent):
+    if extra and items and isinstance(items[0], TextContent) and not as_base64:
         items[0] = TextContent(type="text", text=items[0].text + extra)
     return items
 
@@ -5539,7 +5665,16 @@ def _apply_targeted_edit(
     else:
         region = original
 
-    occurrences = region.count(old_text)
+    effective_old = old_text
+    effective_new = new_text
+    occurrences = region.count(effective_old)
+    if occurrences == 0 and "\r\n" in region and "\r\n" not in old_text and "\n" in old_text:
+        crlf_old = old_text.replace("\n", "\r\n")
+        crlf_occ = region.count(crlf_old)
+        if crlf_occ > 0:
+            effective_old = crlf_old
+            effective_new = new_text.replace("\r\n", "\n").replace("\n", "\r\n")
+            occurrences = crlf_occ
     if expected_replacements is not None:
         if occurrences != expected_replacements:
             hint = _find_closest_match_hint(region, old_text) if occurrences == 0 else ""
@@ -5549,7 +5684,7 @@ def _apply_targeted_edit(
                 f"错误：{batch_prefix}{scope_desc}找到 {occurrences} 处匹配，"
                 f"与 expected_replacements={expected_replacements} 不符，已拒绝修改。{hint}",
             )
-        updated_region = region.replace(old_text, new_text)
+        updated_region = region.replace(effective_old, effective_new)
         return prefix + updated_region + suffix, occurrences, ""
 
     if occurrences == 0:
@@ -5567,7 +5702,7 @@ def _apply_targeted_edit(
             "请提供更多上下文使 old_text 唯一，或设置 replace_all=True / expected_replacements / 行号范围。",
         )
 
-    updated_region = region.replace(old_text, new_text) if replace_all else region.replace(old_text, new_text, 1)
+    updated_region = region.replace(effective_old, effective_new) if replace_all else region.replace(effective_old, effective_new, 1)
     replaced_count = occurrences if replace_all else 1
     return prefix + updated_region + suffix, replaced_count, ""
 

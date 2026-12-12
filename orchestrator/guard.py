@@ -820,6 +820,10 @@ def _segment_is_test_runner(tokens: list[str]) -> bool:
             return False
 
     head = Path(unwrapped[0]).name.lower()
+    for _win_ext in (".exe", ".cmd", ".bat"):
+        if head.endswith(_win_ext):
+            head = head[: -len(_win_ext)]
+            break
     args = unwrapped[1:]
 
     if head in _DIRECT_TEST_BINS:

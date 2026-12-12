@@ -1725,7 +1725,45 @@ def is_local_only_request(
 _ACTIVITY_TEMPLATE_PATH = Path(__file__).resolve().parent / "static" / "activity.html"
 _ACTIVITY_TEMPLATE_MAX_BYTES = 5 * 1024 * 1024
 _ACTIVITY_TEMPLATE_LOCK = threading.Lock()
-_ACTIVITY_TEMPLATE_CACHE: tuple[tuple[int, int, int, int], str] | None = None
+_ACTIVITY_TEMPLATE_CACHE: tuple[tuple[int, int, int, int, bool], str] | None = None
+_OPENCC_TW_CONVERTER: Any = None
+_OPENCC_TW_INIT_DONE = False
+_TW_UI_GLOSSARY: tuple[tuple[str, str], ...] = (
+    ("實時", "即時"),
+    ("終端機機", "終端機"),
+    ("鏈接", "連結"),
+    ("刷新", "重新整理"),
+    ("清空", "清除"),
+    ("一鍵體檢", "一鍵體檢"),
+)
+
+
+def _is_activity_zh_tw_enabled() -> bool:
+    default_val = "1" if os.name == "nt" else "0"
+    raw = str(os.environ.get("MCP_ACTIVITY_ZH_TW", default_val) or default_val).strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _convert_activity_html_zh_tw(content: str) -> str:
+    """Convert `/activity` HTML to Traditional Chinese (Taiwan) via OpenCC s2twp with graceful fallback."""
+    global _OPENCC_TW_CONVERTER, _OPENCC_TW_INIT_DONE
+    if not _OPENCC_TW_INIT_DONE:
+        _OPENCC_TW_INIT_DONE = True
+        try:
+            from opencc import OpenCC  # type: ignore[import-not-found]
+            _OPENCC_TW_CONVERTER = OpenCC("s2twp")
+        except Exception:
+            _OPENCC_TW_CONVERTER = None
+    if _OPENCC_TW_CONVERTER is None:
+        return content
+    try:
+        converted = _OPENCC_TW_CONVERTER.convert(content)
+        for src, dst in _TW_UI_GLOSSARY:
+            if src != dst and src in converted:
+                converted = converted.replace(src, dst)
+        return converted
+    except Exception:
+        return content
 
 
 def render_activity_html() -> str:
@@ -1734,19 +1772,25 @@ def render_activity_html() -> str:
     path = _ACTIVITY_TEMPLATE_PATH
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    use_zh_tw = _is_activity_zh_tw_enabled()
 
     with _ACTIVITY_TEMPLATE_LOCK:
         dir_fd = -1
         fd = -1
         try:
-            dir_fd = os.open(path.parent, dir_flags)
-            fd = os.open(path.name, file_flags, dir_fd=dir_fd)
+            if os.name == "nt":
+                if path.parent.is_symlink() or path.is_symlink():
+                    raise FileNotFoundError(f"监控页模板路径不能为符号链接：{path.name}")
+                fd = os.open(str(path), os.O_RDONLY)
+            else:
+                dir_fd = os.open(path.parent, dir_flags)
+                fd = os.open(path.name, file_flags, dir_fd=dir_fd)
             st1 = os.fstat(fd)
             if not stat.S_ISREG(st1.st_mode):
                 raise FileNotFoundError(f"监控页模板不是常规文件：{path.name}")
             if st1.st_size > _ACTIVITY_TEMPLATE_MAX_BYTES:
                 raise ValueError(f"监控页模板超出大小上限：{st1.st_size}")
-            cache_key = (st1.st_dev, st1.st_ino, st1.st_mtime_ns, st1.st_size)
+            cache_key = (st1.st_dev, st1.st_ino, st1.st_mtime_ns, st1.st_size, use_zh_tw)
             cached = _ACTIVITY_TEMPLATE_CACHE
             if cached is not None and cached[0] == cache_key:
                 return cached[1]
@@ -1756,7 +1800,9 @@ def render_activity_html() -> str:
                 if len(content.encode("utf-8")) > _ACTIVITY_TEMPLATE_MAX_BYTES:
                     raise ValueError("监控页模板读取超出大小上限")
                 st2 = os.fstat(f.fileno())
-            final_key = (st2.st_dev, st2.st_ino, st2.st_mtime_ns, st2.st_size)
+            if use_zh_tw:
+                content = _convert_activity_html_zh_tw(content)
+            final_key = (st2.st_dev, st2.st_ino, st2.st_mtime_ns, st2.st_size, use_zh_tw)
             if final_key == cache_key:
                 _ACTIVITY_TEMPLATE_CACHE = (final_key, content)
             return content

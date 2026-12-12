@@ -65,6 +65,8 @@ if ($Port -notmatch '^\d+$' -or [int]$Port -lt 1 -or [int]$Port -gt 65535) {
 
 $Workspace = if ($env:LOCAL_MCP_WORKSPACE) { $env:LOCAL_MCP_WORKSPACE } elseif ($env:GEMINI_MCP_WORKSPACE) { $env:GEMINI_MCP_WORKSPACE } else { $ScriptDir }
 $env:LOCAL_MCP_WORKSPACE = $Workspace
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
 $env:NO_PROXY = if ($env:NO_PROXY) { "127.0.0.1,localhost,$($env:NO_PROXY)" } else { "127.0.0.1,localhost" }
 $env:no_proxy = $env:NO_PROXY
 
@@ -134,11 +136,44 @@ if (-not $hasMcp) {
 }
 
 # 2. Check cloudflared
+$CloudflaredBin = $null
 $CloudflaredCmd = Get-Command "cloudflared" -ErrorAction SilentlyContinue
-if (-not $CloudflaredCmd) {
+if ($CloudflaredCmd) { $CloudflaredBin = $CloudflaredCmd.Source }
+if (-not $CloudflaredBin) {
+    $cfCandidates = @(
+        (Join-Path $env:ProgramFiles "cloudflared\cloudflared.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "cloudflared\cloudflared.exe"),
+        (Join-Path $env:LOCALAPPDATA "cloudflared\cloudflared.exe"),
+        (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\cloudflared.exe")
+    )
+    foreach ($cand in $cfCandidates) {
+        if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+            $CloudflaredBin = $cand
+            break
+        }
+    }
+}
+if (-not $CloudflaredBin) {
     Write-Host "[ERROR] cloudflared not found. Install via: winget install Cloudflare.cloudflared" -ForegroundColor Red
     Read-Host "Press Enter to exit"
     exit 1
+}
+
+# 2.5 Clean up stale server.py on the same port
+$existingConns = Get-NetTCPConnection -LocalPort ([int]$Port) -State Listen -ErrorAction SilentlyContinue
+foreach ($conn in $existingConns) {
+    $oldPid = $conn.OwningProcess
+    $oldProc = Get-CimInstance Win32_Process -Filter "ProcessId=$oldPid" -ErrorAction SilentlyContinue
+    $cmdline = if ($oldProc) { $oldProc.CommandLine } else { "" }
+    if ($cmdline -match "server\.py") {
+        Write-Host "[INFO] Restarting stale local MCP server (PID $oldPid) on port $Port..." -ForegroundColor Yellow
+        Stop-ProcessTree $oldPid
+        Start-Sleep -Milliseconds 600
+    } else {
+        Write-Host "[ERROR] Port $Port is already in use by PID $oldPid ($cmdline)." -ForegroundColor Red
+        Read-Host "Press Enter to exit"
+        exit 1
+    }
 }
 
 # 3. Get or create 32-char secret
@@ -162,6 +197,8 @@ try {
     Write-Host "[INFO] Starting local MCP server on http://127.0.0.1:$Port ..." -ForegroundColor Yellow
     # Quote script path explicitly for Windows PowerShell 5.1 compatibility when path contains spaces
     $McpArgs = "`"$ServerScript`" --host 127.0.0.1 --port $Port"
+    if ($env:MCP_REQUIRE_CHANGE_SUMMARY -in @("1", "true", "yes", "on")) { $McpArgs += " --require-change-summary" }
+    if ($env:MCP_ENABLE_DELEGATE -in @("1", "true", "yes", "on")) { $McpArgs += " --enable-delegate" }
     $McpProc = Start-Process -FilePath $PythonBin `
         -ArgumentList $McpArgs `
         -RedirectStandardOutput $McpLog `
@@ -185,38 +222,66 @@ try {
     }
     Write-Host "[OK] Local MCP server is ready." -ForegroundColor Green
 
-    Write-Host "[INFO] Starting Cloudflare HTTP/2 Quick Tunnel..." -ForegroundColor Yellow
     if (Test-Path $CfLog) { Remove-Item $CfLog -Force -ErrorAction SilentlyContinue }
     if (Test-Path $CfErrLog) { Remove-Item $CfErrLog -Force -ErrorAction SilentlyContinue }
 
-    $CfArgs = "tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:$Port"
-    $CfProc = Start-Process -FilePath $CloudflaredCmd.Source `
-        -ArgumentList $CfArgs `
-        -RedirectStandardOutput $CfLog `
-        -RedirectStandardError $CfErrLog `
-        -NoNewWindow -PassThru
-
+    $TunnelToken = if ($env:MCP_TUNNEL_TOKEN) { $env:MCP_TUNNEL_TOKEN.Trim() } else { "" }
+    $PublicBase = if ($env:MCP_PUBLIC_URL) { $env:MCP_PUBLIC_URL.Trim().TrimEnd("/") } else { "" }
     $TunnelBase = ""
-    for ($i = 0; $i -lt 50; $i++) {
-        if ($CfProc.HasExited) { break }
-        foreach ($lf in @($CfErrLog, $CfLog)) {
-            if (Test-Path $lf) {
-                $content = Get-Content -LiteralPath $lf -Raw -ErrorAction SilentlyContinue
-                if ($content -match 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com') {
-                    $TunnelBase = $Matches[0]
-                    break
+
+    if ($TunnelToken) {
+        if (-not $PublicBase) {
+            Write-Host "[ERROR] MCP_TUNNEL_TOKEN is set, but MCP_PUBLIC_URL is missing (e.g. https://mcp.example.com)." -ForegroundColor Red
+            Read-Host "Press Enter to exit"
+            exit 1
+        }
+        Write-Host "[INFO] Starting Cloudflare Named Tunnel ($PublicBase)..." -ForegroundColor Yellow
+        $CfArgs = "tunnel --no-autoupdate run --token $TunnelToken"
+        $CfProc = Start-Process -FilePath $CloudflaredBin `
+            -ArgumentList $CfArgs `
+            -RedirectStandardOutput $CfLog `
+            -RedirectStandardError $CfErrLog `
+            -NoNewWindow -PassThru
+        Start-Sleep -Seconds 3
+        if ($CfProc.HasExited) {
+            Write-Host "[ERROR] Named tunnel failed to start (cloudflared exited)." -ForegroundColor Red
+            if (Test-Path $CfErrLog) { Get-Content $CfErrLog -Tail 20 }
+            Read-Host "Press Enter to exit"
+            exit 1
+        }
+        $TunnelBase = $PublicBase
+        Write-Host "[OK] Named tunnel is running." -ForegroundColor Green
+    } else {
+        Write-Host "[INFO] Starting Cloudflare HTTP/2 Quick Tunnel (IPv4)..." -ForegroundColor Yellow
+        $CfArgs = "tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 --url http://127.0.0.1:$Port"
+        $CfProc = Start-Process -FilePath $CloudflaredBin `
+            -ArgumentList $CfArgs `
+            -RedirectStandardOutput $CfLog `
+            -RedirectStandardError $CfErrLog `
+            -NoNewWindow -PassThru
+
+        for ($i = 0; $i -lt 50; $i++) {
+            if ($CfProc.HasExited) { break }
+            foreach ($lf in @($CfErrLog, $CfLog)) {
+                if (Test-Path $lf) {
+                    $content = Get-Content -LiteralPath $lf -Raw -ErrorAction SilentlyContinue
+                    if ($content -match 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com') {
+                        $TunnelBase = $Matches[0]
+                        break
+                    }
                 }
             }
+            if ($TunnelBase) { break }
+            Start-Sleep -Milliseconds 500
         }
-        if ($TunnelBase) { break }
-        Start-Sleep -Milliseconds 500
-    }
 
-    if (-not $TunnelBase) {
-        Write-Host "[ERROR] Could not obtain Cloudflare tunnel URL. Check network/proxy." -ForegroundColor Red
-        if (Test-Path $CfErrLog) { Get-Content $CfErrLog -Tail 20 }
-        Read-Host "Press Enter to exit"
-        exit 1
+        if (-not $TunnelBase) {
+            Write-Host "[ERROR] Could not obtain Cloudflare tunnel URL. Check network/proxy or rate limit (429)." -ForegroundColor Red
+            Write-Host "        Tip: Configure MCP_TUNNEL_TOKEN + MCP_PUBLIC_URL in .env to use a Named Tunnel." -ForegroundColor Yellow
+            if (Test-Path $CfErrLog) { Get-Content $CfErrLog -Tail 20 }
+            Read-Host "Press Enter to exit"
+            exit 1
+        }
     }
 
     $FullUrl = "$TunnelBase/mcp/$Secret"

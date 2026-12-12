@@ -296,13 +296,19 @@ def _terminate_worker_proc(proc: subprocess.Popen[str] | None) -> None:
     except Exception:
         pass
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
         proc.wait(timeout=3)
         return
     except Exception:
         pass
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
     except Exception:
         try:
             proc.kill()
@@ -340,6 +346,8 @@ def _forget_sessions_of_locked(proc: subprocess.Popen[str] | None) -> None:
 
 def _ensure_worker_locked() -> subprocess.Popen[str]:
     global _WORKER_PROC
+    if os.name == "nt":
+        raise RuntimeError("無頭 Chrome 背景續跑 / AI Studio Web 自動調度目前僅支援 macOS，Windows 版本已安全停用。")
     if _WORKER_PROC is not None and _WORKER_PROC.poll() is None:
         return _WORKER_PROC
     if not _WORKER_SCRIPT.is_file():
@@ -351,7 +359,7 @@ def _ensure_worker_locked() -> subprocess.Popen[str]:
         stderr=subprocess.DEVNULL,
         text=True,
         bufsize=1,
-        start_new_session=True,
+        start_new_session=(os.name == "posix"),
     )
     return _WORKER_PROC
 
@@ -814,6 +822,13 @@ def launch_watcher_login(account_id: str | None = None) -> dict[str, Any]:
                         else:
                             _AISTUDIO_BUSY.pop(target_account, None)
 
+        if os.name == "nt":
+            return {
+                "ok": False,
+                "error": "無頭 Chrome 背景續跑登入視窗目前僅支援 macOS，Windows 版本已安全停用。",
+                "account_id": target_account,
+                "watcher": get_watcher_snapshot(),
+            }
         if _is_profile_locked_by_live_process(profile_dir):
             already_open = True
         else:
@@ -829,7 +844,7 @@ def launch_watcher_login(account_id: str | None = None) -> dict[str, Any]:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                start_new_session=(os.name == "posix"),
             )
 
     if already_open:
